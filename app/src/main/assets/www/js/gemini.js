@@ -1,8 +1,8 @@
 /**
- * Lector opcional con Google Gemini Vision (capa gratuita de Google AI Studio / Vertex AI Express).
- * - Soporta tanto claves clásicas `AIza...` (Google AI Studio) como claves nuevas `AQ...` (Vertex AI Express / Auth Keys).
- * - Usa timeout estricto de 18s para nunca quedarse congelado.
- * - Dentro de la APK Android usa el puente HTTPS nativo (sin bloqueos CORS en `aiplatform.googleapis.com`).
+ * Lector opcional con Google Gemini Vision (Google AI Studio / Vertex AI Express).
+ * - Soporta claves `AIza...` (Google AI Studio) y claves nuevas `AQ.Ab8R...` (Vertex AI Express / Auth Keys).
+ * - Usa `fetch()` directo con el encabezado oficial `x-goog-api-key` (CORS soportado por ambos endpoints de Google, HTTP/3 rápido).
+ * - Limpia espacios/saltos de línea al pegar claves largas y usa timeout de 30s.
  */
 (function (global) {
   'use strict';
@@ -28,14 +28,25 @@
   const pendingNativeReqs = new Map();
   let nativeReqCounter = 1;
 
-  // Callback que invoca MainActivity.kt al terminar una petición nativa a Google Gemini API
-  global.__onAndroidGoogleApiResult = function (reqId, payloadStr) {
+  function decodeBase64Utf8(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    if (typeof TextDecoder !== 'undefined') {
+      return new TextDecoder('utf-8').decode(bytes);
+    }
+    return bin;
+  }
+
+  // Callback de respaldo si alguna vez se usa el puente nativo Android
+  global.__onAndroidGoogleApiResult = function (reqId, payloadStr, isBase64) {
     const entry = pendingNativeReqs.get(String(reqId));
     if (!entry) return;
     pendingNativeReqs.delete(String(reqId));
     clearTimeout(entry.timer);
     try {
-      const parsed = typeof payloadStr === 'string' ? JSON.parse(payloadStr) : payloadStr;
+      const raw = isBase64 ? decodeBase64Utf8(payloadStr) : payloadStr;
+      const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
       entry.resolve(parsed);
     } catch (e) {
       entry.reject(new Error('Respuesta inválida del puente nativo Android.'));
@@ -48,67 +59,73 @@
     );
   }
 
-  async function requestGoogleApi(method, url, apiKey, bodyObj, timeoutMs = 20000) {
-    const bodyStr = bodyObj ? JSON.stringify(bodyObj) : '';
+  function cleanApiKey(rawKey) {
+    return String(rawKey || '').replace(/\s+/g, '').trim();
+  }
 
-    // 1. Dentro de la APK Android: usar puente HTTPS nativo (cero bloqueos CORS para claves AQ. y AIza.)
-    if (hasNativeGoogleBridge()) {
-      return new Promise((resolve, reject) => {
-        const reqId = `g_${Date.now()}_${nativeReqCounter++}`;
-        const timer = setTimeout(() => {
-          pendingNativeReqs.delete(reqId);
-          reject(new Error('Tiempo de espera agotado (20s) al conectar con Google Gemini.'));
-        }, timeoutMs);
+  async function requestViaNativeBridge(method, url, apiKey, bodyStr, timeoutMs) {
+    return new Promise((resolve, reject) => {
+      const reqId = `g_${Date.now()}_${nativeReqCounter++}`;
+      const secs = Math.round(timeoutMs / 1000);
+      const timer = setTimeout(() => {
+        pendingNativeReqs.delete(reqId);
+        reject(new Error(`Tiempo de espera agotado (${secs}s) al conectar con Google Gemini.`));
+      }, timeoutMs);
 
-        pendingNativeReqs.set(reqId, {
-          timer,
-          resolve: (res) => {
-            if (res && res.error && !res.status) {
-              reject(new Error(res.error));
-              return;
-            }
-            let json = {};
-            try {
-              json = res && res.body ? JSON.parse(res.body) : {};
-            } catch (_) {}
-            resolve({
-              ok: Boolean(res && res.ok),
-              status: (res && res.status) || 0,
-              json,
-              rawBody: (res && res.body) || ''
-            });
-          },
-          reject
-        });
-
-        try {
-          global.AndroidBanxico.googleApiRequest(reqId, method, url, apiKey, bodyStr);
-        } catch (err) {
-          clearTimeout(timer);
-          pendingNativeReqs.delete(reqId);
-          reject(err);
-        }
+      pendingNativeReqs.set(reqId, {
+        timer,
+        resolve: (res) => {
+          if (res && res.error && !res.status) {
+            reject(new Error(res.error));
+            return;
+          }
+          let json = {};
+          try {
+            json = res && res.body ? JSON.parse(res.body) : {};
+          } catch (_) {}
+          resolve({
+            ok: Boolean(res && res.ok),
+            status: (res && res.status) || 0,
+            json,
+            rawBody: (res && res.body) || ''
+          });
+        },
+        reject
       });
-    }
 
-    // 2. En navegador web: usar fetch con AbortController timeout estricto
+      try {
+        global.AndroidBanxico.googleApiRequest(reqId, method, url, apiKey, bodyStr);
+      } catch (err) {
+        clearTimeout(timer);
+        pendingNativeReqs.delete(reqId);
+        reject(err);
+      }
+    });
+  }
+
+  async function requestGoogleApi(method, url, apiKey, bodyObj, timeoutMs = 30000) {
+    const cleanKey = cleanApiKey(apiKey);
+    const bodyStr = bodyObj ? JSON.stringify(bodyObj) : '';
+    const secs = Math.round(timeoutMs / 1000);
+
+    // 1. Usar siempre fetch() directo primero (HTTP/3 rápido en Chrome/WebView; Google soporta CORS + x-goog-api-key en ambos endpoints)
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
     const timer = setTimeout(() => {
       if (controller) controller.abort();
     }, timeoutMs);
 
     try {
-      const sep = url.includes('?') ? '&' : '?';
-      const urlWithKey = `${url}${sep}key=${encodeURIComponent(apiKey)}`;
+      const headers = { 'x-goog-api-key': cleanKey };
       const opts = {
         method,
+        headers,
         signal: controller ? controller.signal : undefined
       };
       if (method === 'POST') {
-        opts.headers = { 'Content-Type': 'application/json' };
+        headers['Content-Type'] = 'application/json';
         opts.body = bodyStr;
       }
-      const resp = await fetch(urlWithKey, opts);
+      const resp = await fetch(url, opts);
       const rawBody = await resp.text();
       let json = {};
       try {
@@ -117,9 +134,13 @@
       return { ok: resp.ok, status: resp.status, json, rawBody };
     } catch (err) {
       if (err && err.name === 'AbortError') {
-        throw new Error('Tiempo de espera agotado al conectar con Google Gemini. Revisa tu internet.');
+        throw new Error(`Tiempo de espera agotado (${secs}s) al conectar con Google Gemini. Revisa tu conexión.`);
       }
-      const netErr = new Error(err && err.message ? err.message : 'Error de red o bloqueo CORS del navegador.');
+      // Si por alguna política del dispositivo fetch() falló con error de red/CORS y estamos en APK, intentar respaldo nativo
+      if (hasNativeGoogleBridge()) {
+        return requestViaNativeBridge(method, url, cleanKey, bodyStr, timeoutMs);
+      }
+      const netErr = new Error(err && err.message ? err.message : 'Error de red al conectar con Google Gemini.');
       netErr.isNetworkOrCors = true;
       throw netErr;
     } finally {
@@ -143,9 +164,19 @@
     return 10;
   }
 
+  function extractApiError(res) {
+    if (res && res.json && res.json.error && res.json.error.message) {
+      return res.json.error.message;
+    }
+    if (res && Array.isArray(res.json) && res.json[0] && res.json[0].error && res.json[0].error.message) {
+      return res.json[0].error.message;
+    }
+    return `HTTP ${(res && res.status) || 'error'}`;
+  }
+
   async function discoverAiStudioModel(apiKey) {
     try {
-      const res = await requestGoogleApi('GET', `${AI_STUDIO_BASE}/models`, apiKey, null, 12000);
+      const res = await requestGoogleApi('GET', `${AI_STUDIO_BASE}/models`, apiKey, null, 15000);
       if (!res.ok) {
         return { ok: false, status: res.status, message: extractApiError(res) };
       }
@@ -166,16 +197,6 @@
     }
   }
 
-  function extractApiError(res) {
-    if (res && res.json && res.json.error && res.json.error.message) {
-      return res.json.error.message;
-    }
-    if (res && Array.isArray(res.json) && res.json[0] && res.json[0].error && res.json[0].error.message) {
-      return res.json[0].error.message;
-    }
-    return `HTTP ${(res && res.status) || 'error'}`;
-  }
-
   function buildGenerateUrl(provider, modelName) {
     if (provider === 'vertex_express') {
       return `${VERTEX_EXPRESS_BASE}/${encodeURIComponent(modelName)}:generateContent`;
@@ -184,7 +205,7 @@
   }
 
   async function resolveProviderAndModel(apiKey, onStatus) {
-    const cleanKey = String(apiKey || '').trim();
+    const cleanKey = cleanApiKey(apiKey);
     if (!cleanKey) throw new Error('Escribe primero tu clave API de Google.');
 
     if (cachedConfig && cachedConfig.key === cleanKey) {
@@ -194,46 +215,39 @@
     const isAQKey = cleanKey.startsWith('AQ.');
     const pingBody = {
       contents: [{ role: 'user', parts: [{ text: 'Responde únicamente: OK' }] }],
-      generationConfig: { maxOutputTokens: 8, temperature: 0 }
+      generationConfig: { maxOutputTokens: 16, temperature: 0 }
     };
 
-    // Si empieza con AQ., probar primero Vertex AI Express Mode (endpoint nativo para AQ.Ab8R...)
     if (isAQKey) {
       if (onStatus) onStatus('Detectada clave AQ. · Probando Vertex AI Express...');
       let lastVertexErr = null;
       for (const m of VERTEX_FALLBACK_MODELS) {
+        if (onStatus) onStatus(`Clave AQ. · Probando ${m} en Vertex AI Express...`);
         try {
-          const res = await requestGoogleApi('POST', buildGenerateUrl('vertex_express', m), cleanKey, pingBody, 15000);
+          const res = await requestGoogleApi('POST', buildGenerateUrl('vertex_express', m), cleanKey, pingBody, 30000);
           if (res.ok) {
             cachedConfig = { key: cleanKey, provider: 'vertex_express', model: m };
             return cachedConfig;
           }
-          lastVertexErr = new Error(extractApiError(res));
+          lastVertexErr = new Error(`[Vertex ${res.status}] ${extractApiError(res)}`);
           lastVertexErr.status = res.status;
-          // Si es 401/403 no tiene caso seguir probando más modelos en Vertex
-          if (res.status === 401 || res.status === 403) break;
+          if (res.status === 401 || res.status === 403 || res.status === 429) break;
         } catch (err) {
           lastVertexErr = err;
-          if (err.isNetworkOrCors) break;
+          break;
         }
       }
 
-      // Intentar también en AI Studio (generativelanguage) por si fuera una AQ. de AI Studio
       if (onStatus) onStatus('Probando también Google AI Studio...');
       const studioDisc = await discoverAiStudioModel(cleanKey);
       if (studioDisc.ok) {
-        const res = await requestGoogleApi('POST', buildGenerateUrl('ai_studio', studioDisc.model), cleanKey, pingBody, 15000);
+        const res = await requestGoogleApi('POST', buildGenerateUrl('ai_studio', studioDisc.model), cleanKey, pingBody, 30000);
         if (res.ok) {
           cachedConfig = { key: cleanKey, provider: 'ai_studio', model: studioDisc.model };
           return cachedConfig;
         }
       }
 
-      if (lastVertexErr && lastVertexErr.isNetworkOrCors && !hasNativeGoogleBridge()) {
-        throw new Error(
-          'Tu clave AQ. es de Vertex AI Express Mode y Google bloquea las peticiones directas desde navegador web (CORS). Úsala dentro de tu APK de Android (ahí funciona directo sin CORS) o genera una clave clásica AIza... en aistudio.google.com/apikey.'
-        );
-      }
       throw new Error(
         (lastVertexErr && lastVertexErr.message) ||
           'No se pudo validar la clave AQ. Verifica que esté completa y activa en Google Cloud / AI Studio.'
@@ -244,7 +258,7 @@
     if (onStatus) onStatus('Buscando modelo Gemini Flash gratuito...');
     const disc = await discoverAiStudioModel(cleanKey);
     if (!disc.ok && (disc.status === 400 || disc.status === 401 || disc.status === 403)) {
-      throw new Error(`Clave rechazada por Google: ${disc.message}`);
+      throw new Error(`Clave rechazada por Google (${disc.status}): ${disc.message}`);
     }
 
     const candidates = disc.ok
@@ -254,12 +268,12 @@
     let lastErr = null;
     for (const m of candidates) {
       if (onStatus) onStatus(`Probando modelo ${m}...`);
-      const res = await requestGoogleApi('POST', buildGenerateUrl('ai_studio', m), cleanKey, pingBody, 15000);
+      const res = await requestGoogleApi('POST', buildGenerateUrl('ai_studio', m), cleanKey, pingBody, 30000);
       if (res.ok) {
         cachedConfig = { key: cleanKey, provider: 'ai_studio', model: m };
         return cachedConfig;
       }
-      lastErr = new Error(extractApiError(res));
+      lastErr = new Error(`[${res.status}] ${extractApiError(res)}`);
       lastErr.status = res.status;
       if (res.status === 401 || res.status === 403 || res.status === 429) break;
     }
@@ -366,7 +380,7 @@
   }
 
   async function analyzeReceipt(file, receiverAccount, apiKey, _preferredModel, onProgress) {
-    const cleanKey = String(apiKey || '').trim();
+    const cleanKey = cleanApiKey(apiKey);
     if (!cleanKey) throw new Error('No hay clave API de Gemini configurada.');
 
     const isPdf =
@@ -428,7 +442,7 @@
       }
     };
 
-    const res = await requestGoogleApi('POST', buildGenerateUrl(cfg.provider, cfg.model), cleanKey, body, 25000);
+    const res = await requestGoogleApi('POST', buildGenerateUrl(cfg.provider, cfg.model), cleanKey, body, 35000);
     if (!res.ok) {
       const err = new Error(extractApiError(res));
       err.status = res.status;

@@ -25,7 +25,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import androidx.webkit.ServiceWorkerClientCompat
+import androidx.webkit.ServiceWorkerControllerCompat
 import androidx.webkit.WebViewAssetLoader
+import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
@@ -145,6 +148,21 @@ class MainActivity : AppCompatActivity() {
         val assetLoader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/", rawAwareAssetsHandler)
             .build()
+
+        // Blindaje extra: si algún Service Worker previo intercepta peticiones a appassets,
+        // redirigirlas también a nuestro assetLoader local (evita que spa.traineddata.gz se trabe en 22%)
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.SERVICE_WORKER_BASIC_USAGE)) {
+            try {
+                ServiceWorkerControllerCompat.getInstance().setServiceWorkerClient(
+                    object : ServiceWorkerClientCompat() {
+                        override fun shouldInterceptRequest(request: WebResourceRequest): WebResourceResponse? {
+                            return assetLoader.shouldInterceptRequest(request.url)
+                        }
+                    }
+                )
+            } catch (_: Exception) {
+            }
+        }
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -405,7 +423,7 @@ class MainActivity : AppCompatActivity() {
                         requestMethod = if (method.equals("GET", true)) "GET" else "POST"
                         connectTimeout = 15000
                         readTimeout = 25000
-                        setRequestProperty("x-goog-api-key", apiKey.trim())
+                        setRequestProperty("x-goog-api-key", apiKey.replace(Regex("\\s+"), ""))
                         setRequestProperty("Accept", "application/json")
                         if (requestMethod == "POST") {
                             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
@@ -440,10 +458,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun deliverGoogleApiResult(reqId: String, payload: JSONObject) {
         val safeId = reqId.replace(Regex("[^A-Za-z0-9_-]"), "")
-        val quoted = JSONObject.quote(payload.toString())
+        val b64 = android.util.Base64.encodeToString(
+            payload.toString().toByteArray(Charsets.UTF_8),
+            android.util.Base64.NO_WRAP
+        )
         runOnUiThread {
             webView.evaluateJavascript(
-                "window.__onAndroidGoogleApiResult && window.__onAndroidGoogleApiResult('$safeId', $quoted);",
+                "window.__onAndroidGoogleApiResult && window.__onAndroidGoogleApiResult('$safeId', '$b64', true);",
                 null
             )
         }

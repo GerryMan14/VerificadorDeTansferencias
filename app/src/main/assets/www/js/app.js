@@ -1795,8 +1795,20 @@
       }
     };
 
-    if ('serviceWorker' in navigator && window.location.protocol !== 'file:') {
-      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    if ('serviceWorker' in navigator) {
+      const isApkOrigin =
+        window.location.hostname === 'appassets.androidplatform.net' ||
+        isAndroidAppBridgeAvailable();
+      if (isApkOrigin) {
+        // Dentro de la APK todos los archivos ya son locales: desregistrar cualquier SW previo
+        // para que nunca bloquee la carga de spa.traineddata.gz ni WebViewAssetLoader
+        navigator.serviceWorker
+          .getRegistrations()
+          .then((regs) => regs.forEach((r) => r.unregister()))
+          .catch(() => {});
+      } else if (window.location.protocol !== 'file:') {
+        navigator.serviceWorker.register('./sw.js').catch(() => {});
+      }
     }
   }
 

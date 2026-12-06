@@ -39,6 +39,10 @@
       workerBlobURL: false,
       corePath: baseDir,
       langPath: baseDir,
+      cacheMethod: 'none',
+      errorHandler: (err) => {
+        console.error('Tesseract worker error:', err);
+      },
       logger: (msg) => {
         if (!activeProgressCb || !msg) return;
         const pct = typeof msg.progress === 'number' ? Math.round(msg.progress * 100) : null;
@@ -55,6 +59,16 @@
     });
 
     return tesseractWorkerPromise;
+  }
+
+  function withTimeout(promise, ms, message) {
+    let timer;
+    return Promise.race([
+      promise,
+      new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), ms);
+      })
+    ]).finally(() => clearTimeout(timer));
   }
 
   function loadImageFromFile(file) {
@@ -368,9 +382,17 @@
   }
 
   async function runOcrOnCanvas(canvas, onProgress) {
-    const worker = await getTesseractWorker(onProgress);
+    const worker = await withTimeout(
+      getTesseractWorker(onProgress),
+      35000,
+      'El motor OCR local tardó demasiado en iniciar. Reintenta o activa Gemini IA en Ajustes.'
+    );
     activeProgressCb = onProgress || null;
-    const result = await worker.recognize(canvas);
+    const result = await withTimeout(
+      worker.recognize(canvas),
+      40000,
+      'La lectura local tardó demasiado. Intenta con una foto más nítida o usa Gemini IA.'
+    );
     const rawText = result && result.data && result.data.text ? result.data.text : '';
 
     // Silenciar barra durante micro-pases rápidos (< 0.3s)
