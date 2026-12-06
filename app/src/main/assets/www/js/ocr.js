@@ -36,6 +36,7 @@
 
     tesseractWorkerPromise = global.Tesseract.createWorker('spa', 1, {
       workerPath,
+      workerBlobURL: false,
       corePath: baseDir,
       langPath: baseDir,
       logger: (msg) => {

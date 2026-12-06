@@ -1,4 +1,4 @@
-const CACHE_NAME = 'validaspei-v7';
+const CACHE_NAME = 'validaspei-v8';
 const STATIC_LIBS_CACHE = 'validaspei-libs-v1';
 
 const CORE_ASSETS = [

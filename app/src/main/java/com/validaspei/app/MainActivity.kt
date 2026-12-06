@@ -116,8 +116,34 @@ class MainActivity : AppCompatActivity() {
 
         webView = findViewById(R.id.mainWebView)
 
+        val defaultAssetsHandler = WebViewAssetLoader.AssetsPathHandler(this)
+        val rawAwareAssetsHandler = WebViewAssetLoader.PathHandler { path ->
+            if (path.endsWith(".gz", ignoreCase = true)) {
+                // Servir .traineddata.gz en crudo (sin que AndroidX lo descomprima antes de Tesseract.js)
+                try {
+                    val stream = assets.open(path)
+                    WebResourceResponse("application/octet-stream", null, stream).apply {
+                        responseHeaders = mapOf(
+                            "Access-Control-Allow-Origin" to "*",
+                            "Cache-Control" to "public, max-age=31536000"
+                        )
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            } else {
+                val res = defaultAssetsHandler.handle(path)
+                if (res != null) {
+                    val headers = HashMap<String, String>(res.responseHeaders ?: emptyMap())
+                    headers["Access-Control-Allow-Origin"] = "*"
+                    res.responseHeaders = headers
+                }
+                res
+            }
+        }
+
         val assetLoader = WebViewAssetLoader.Builder()
-            .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(this))
+            .addPathHandler("/assets/", rawAwareAssetsHandler)
             .build()
 
         webView.settings.apply {
