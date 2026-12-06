@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="es-MX">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b6e4f" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="ValidaSPEI" />
+  <title>ValidaSPEI — Verificador de Transferencias Banxico</title>
+  <link rel="manifest" href="./manifest.json" />
+  <link rel="icon" type="image/png" href="./icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="./icons/icon-192.png" />
+  <link rel="stylesheet" href="./css/styles.css?v=5" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Header -->
+    <header class="app-header">
+      <div class="brand-wrap">
+        <div class="brand-logo" aria-hidden="true">VS</div>
+        <div style="min-width:0">
+          <h1 class="brand-title">ValidaSPEI</h1>
+          <p class="brand-sub">Lector local · Asistente Banxico CEP</p>
+        </div>
+      </div>
+      <span class="header-badge" id="headerModeBadge">100% Local</span>
+    </header>
+
+    <!-- Top Sticky Navigation (siempre visible y sin chocar con botones inferiores ni banners) -->
+    <nav class="top-nav" aria-label="Navegación principal">
+      <button type="button" class="nav-item active" data-view="verify">
+        <span class="nav-icon">🔍</span>
+        <span>Verificar</span>
+      </button>
+      <button type="button" class="nav-item" data-view="accounts">
+        <span class="nav-icon">💳</span>
+        <span>Cuentas</span>
+      </button>
+      <button type="button" class="nav-item" data-view="history">
+        <span class="nav-icon">🕒</span>
+        <span>Historial</span>
+      </button>
+      <button type="button" class="nav-item" data-view="settings">
+        <span class="nav-icon">⚙️</span>
+        <span>Ajustes</span>
+      </button>
+    </nav>
+
+    <!-- Main views -->
+    <main class="app-main">
+      <!-- ==================== VISTA 1: VERIFICAR ==================== -->
+      <section id="view-verify" class="view-panel active" aria-label="Verificar transferencia">
+        <!-- Onboarding (visible cuando no hay cuentas registradas) -->
+        <div id="onboardingBlock" class="hidden">
+          <div class="welcome-hero">
+            <h2>👋 ¡Bienvenido a ValidaSPEI!</h2>
+            <p>
+              Primero configura <strong>tus datos bancarios</strong> (donde recibes transferencias).
+              Así, cada vez que subas una foto o PDF de un comprobante, la app ya sabrá tu banco y
+              tu cuenta receptora.
+            </p>
+            <div class="feature-chips">
+              <span class="feature-chip">📷 Cámara y galería</span>
+              <span class="feature-chip">📄 Lector PDF</span>
+              <span class="feature-chip">🔒 100% local y gratis</span>
+              <span class="feature-chip">🏦 Asistente Banxico CEP</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-title-row">
+              <h3 class="card-title"><span class="step-pill">1</span> Configura tu primera cuenta</h3>
+            </div>
+            <p class="muted-text">
+              Elige tu banco y agrega uno o más datos (CLABE, número de tarjeta, número de cuenta o celular Dimo).
+            </p>
+            <div id="onboardingFormMount"></div>
+          </div>
+        </div>
+
+        <!-- Flujo principal de verificación (visible cuando ya hay >= 1 cuenta) -->
+        <div id="verifyFlowBlock" class="hidden">
+          <!-- PASO 1: Seleccionar cuenta receptora -->
+          <div class="card">
+            <div class="card-title-row">
+              <h3 class="card-title"><span class="step-pill">1</span> ¿A qué cuenta te transfirieron?</h3>
+              <button type="button" class="btn btn-sm btn-outline-primary" id="btnQuickAddAccount">+ Cuenta</button>
+            </div>
+            <div id="verifyAccountSelector" class="account-selector-list"></div>
+            <div id="verifyMethodPicker" class="hidden">
+              <p class="small-hint" style="margin-top:10px;font-weight:700;color:var(--text)">
+                Dato que se usará para consultar en Banxico CEP:
+              </p>
+              <div id="verifyMethodPills" class="method-pills"></div>
+            </div>
+            <div id="verifyAccountWarning" class="alert alert-warn hidden" style="margin-top:10px;margin-bottom:0">
+              <span>⚠️</span>
+              <div>
+                Esta cuenta solo tiene <strong>número de cuenta interno</strong>. Recuerda que Banxico CEP pide
+                <strong>CLABE (18 dígitos), Tarjeta (16) o Celular (10)</strong>. Puedes editar la cuenta para agregarlos.
+              </div>
+            </div>
+          </div>
+
+          <!-- PASO 2: Adjuntar comprobante -->
+          <div class="card">
+            <div class="card-title-row">
+              <h3 class="card-title"><span class="step-pill">2</span> Adjunta el comprobante</h3>
+              <button type="button" class="btn btn-sm btn-secondary" id="btnResetVerify">Limpiar</button>
+            </div>
+            <p class="muted-text" id="uploadEngineHint">
+              Analizamos la imagen o PDF directamente en tu celular (sin subir nada a servidores).
+            </p>
+
+            <div class="upload-grid">
+              <label class="upload-tile primary-tile" for="inputCamera">
+                <span class="upload-icon">📷</span>
+                <span>Tomar foto</span>
+                <span class="upload-sub">Cámara</span>
+              </label>
+              <label class="upload-tile" for="inputGallery">
+                <span class="upload-icon">🖼️</span>
+                <span>Galería</span>
+                <span class="upload-sub">Captura / foto</span>
+              </label>
+              <label class="upload-tile" for="inputPdf">
+                <span class="upload-icon">📄</span>
+                <span>Subir PDF</span>
+                <span class="upload-sub">Comprobante</span>
+              </label>
+            </div>
+
+            <input id="inputCamera" class="hidden-input" type="file" accept="image/*" capture="environment" />
+            <input id="inputGallery" class="hidden-input" type="file" accept="image/*" />
+            <input id="inputPdf" class="hidden-input" type="file" accept="application/pdf,.pdf" />
+
+            <button type="button" class="btn btn-secondary btn-sm btn-block" id="btnManualMode">
+              ✍️ Prefiero escribir los datos manualmente
+            </button>
+
+            <!-- Barra de progreso OCR / PDF -->
+            <div id="analysisProgress" class="analysis-progress hidden">
+              <div class="progress-header">
+                <span id="progressLabel">Analizando comprobante...</span>
+                <span id="progressPct" class="mono">0%</span>
+              </div>
+              <div class="progress-track">
+                <div id="progressFill" class="progress-fill"></div>
+              </div>
+            </div>
+
+            <!-- Vista previa del archivo cargado -->
+            <div id="receiptPreviewBox" class="receipt-preview-box hidden">
+              <img id="receiptThumb" class="receipt-thumb" alt="Vista previa del comprobante" />
+              <div class="receipt-meta">
+                <div id="receiptFileName" class="receipt-name">Comprobante</div>
+                <div id="receiptSourceInfo" class="small-hint">Toca la miniatura para ampliar</div>
+              </div>
+              <button type="button" class="btn btn-sm btn-secondary" id="btnReanalyze">Releer</button>
+            </div>
+
+            <details id="rawTextDetails" class="raw-ocr-box hidden">
+              <summary>Ver texto detectado en el comprobante</summary>
+              <pre id="rawTextPre"></pre>
+            </details>
+          </div>
+
+          <!-- PASO 3: Datos extraídos / editables -->
+          <div id="extractedCard" class="card hidden">
+            <div class="card-title-row">
+              <h3 class="card-title"><span class="step-pill">3</span> Verifica los datos detectados</h3>
+              <span id="extractionConfidenceBadge" class="badge badge-default">Listo</span>
+            </div>
+
+            <div id="accountMatchAlert" class="alert hidden"></div>
+            <div id="extractionTipAlert" class="alert alert-info hidden"></div>
+
+            <form id="verifyDataForm" class="form-grid" novalidate>
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="vFecha">
+                    Fecha del pago
+                    <span id="tagFecha" class="label-tag">Requerido</span>
+                  </label>
+                  <input type="date" id="vFecha" required />
+                </div>
+                <div class="field">
+                  <label for="vMonto">
+                    Monto exacto (MXN)
+                    <span id="tagMonto" class="label-tag">Requerido</span>
+                  </label>
+                  <input type="text" inputmode="decimal" id="vMonto" class="mono-input" placeholder="Ej. 1250.50" required />
+                </div>
+              </div>
+
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="vCriterio">Criterio de búsqueda</label>
+                  <select id="vCriterio">
+                    <option value="clave_rastreo">Clave de rastreo (Recomendado)</option>
+                    <option value="referencia">Número de referencia</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="vBancoEmisor">
+                    Banco emisor (quien paga)
+                    <span id="tagEmisor" class="label-tag">Requerido</span>
+                  </label>
+                  <select id="vBancoEmisor"></select>
+                </div>
+              </div>
+
+              <div class="field" id="fieldClaveRastreo">
+                <label for="vClaveRastreo">
+                  Clave de rastreo
+                  <span id="tagClave" class="label-tag">SPEI</span>
+                </label>
+                <input type="text" id="vClaveRastreo" class="mono-input" maxlength="30" placeholder="Ej. MBAN01002612060012345678" autocomplete="off" />
+              </div>
+
+              <div class="field hidden" id="fieldReferencia">
+                <label for="vReferencia">
+                  Número de referencia
+                  <span id="tagRef" class="label-tag">Hasta 7 dígitos</span>
+                </label>
+                <input type="tel" id="vReferencia" class="mono-input" maxlength="10" placeholder="Ej. 1234567" autocomplete="off" />
+              </div>
+
+              <div class="form-row-2">
+                <div class="field">
+                  <label for="vBancoReceptor">Banco receptor (tú)</label>
+                  <select id="vBancoReceptor"></select>
+                </div>
+                <div class="field">
+                  <label for="vCuentaBeneficiaria">Cuenta beneficiaria (Banxico)</label>
+                  <input type="tel" id="vCuentaBeneficiaria" class="mono-input" maxlength="18" placeholder="CLABE 18 / Tarjeta 16 / Cel 10" />
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="vNotas">Nota o cliente (opcional)</label>
+                <input type="text" id="vNotas" placeholder="Ej. Pago de pedido #42 - Juan Pérez" />
+              </div>
+
+              <button type="submit" class="btn btn-primary btn-block">
+                ✅ Preparar consulta en Banxico CEP
+              </button>
+            </form>
+          </div>
+
+          <!-- PASO 4: Asistente Banxico CEP + Estado + Refrescar + Visor CEP XML -->
+          <div id="banxicoCard" class="card card-highlight hidden">
+            <div class="card-title-row">
+              <h3 class="card-title"><span class="step-pill">4</span> Consultar en Banxico CEP</h3>
+              <span id="activeStatusBadge" class="badge badge-pendiente">⏳ Pendiente</span>
+            </div>
+
+            <!-- Modo Nativo Android APK: Prellenado directo en Banxico visible -->
+            <div id="androidPrefillBlock" class="hidden">
+              <div class="alert alert-ok" style="margin-bottom:10px">
+                <span>⚡</span>
+                <div>
+                  <strong>App Android detectada (Sin copiar y pegar):</strong> Al tocar el botón de abajo abrimos la
+                  página oficial de Banxico con tus <strong>6 campos ya prellenados</strong>. Tú solo escribes el
+                  código de seguridad (captcha) y tocas <strong>"Consultar pago"</strong> o <strong>"Descargar CEP"</strong>.
+                </div>
+              </div>
+              <div class="btn-row" style="margin-bottom:10px">
+                <button type="button" class="btn btn-primary" id="btnAndroidOpenBanxico">
+                  🚀 Abrir Banxico prellenado
+                </button>
+                <button type="button" class="btn btn-outline-primary" id="btnAndroidRefreshBanxico">
+                  🔄 Refrescar y prellenar
+                </button>
+              </div>
+            </div>
+
+            <!-- Modo Web / PWA: Asistente de copiado 1 toque -->
+            <div id="webPortalBlock">
+              <div class="alert alert-info" style="margin-bottom:10px">
+                <span>🏦</span>
+                <div>
+                  <strong>Modo Web Gratis (Portal Oficial):</strong> Toca <strong>Copiar</strong> en cada dato y pégalo en
+                  Banxico. Si solo quieres saber si ya llegó sin descargar nada, pulsa <strong>"Consultar pago"</strong>;
+                  si quieres el archivo oficial, pulsa <strong>"Descargar CEP"</strong>.
+                  <div class="small-hint" style="margin-top:4px;color:inherit">
+                    💡 En la versión <strong>APK de Android</strong> estos 6 campos se rellenan solos en Banxico sin copiar y pegar.
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div id="refreshMetaBar" class="small-hint" style="margin-bottom:8px;font-weight:600"></div>
+
+            <!-- Lista de 1 toque para copiar en el orden exacto de Banxico -->
+            <div id="banxicoCopyWrap">
+              <div id="banxicoCopyList" class="banxico-copy-list"></div>
+
+              <div class="btn-row" style="margin-bottom:12px">
+                <a
+                  href="https://www.banxico.org.mx/cep/"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="btn btn-primary"
+                  id="btnOpenBanxico"
+                >
+                  🏦 Abrir Banxico CEP ↗
+                </a>
+                <button type="button" class="btn btn-outline-primary" id="btnRefreshSearch">
+                  🔄 Refrescar búsqueda
+                </button>
+              </div>
+            </div>
+
+            <div class="divider"></div>
+
+            <p style="margin:0 0 6px;font-size:13.5px;font-weight:700">
+              ¿Qué resultado te mostró Banxico?
+            </p>
+            <div class="status-grid" id="statusButtonGroup">
+              <button type="button" class="status-btn" data-status="liquidado">
+                <span>✅</span>
+                <span>Ya llegó</span>
+              </button>
+              <button type="button" class="status-btn" data-status="pendiente">
+                <span>⏳</span>
+                <span>Aún no llega</span>
+              </button>
+              <button type="button" class="status-btn" data-status="no_encontrado">
+                <span>❌</span>
+                <span>No encontrado</span>
+              </button>
+            </div>
+
+            <!-- Opcional: Cargar XML del CEP de Banxico para verlo legible y/o descargar PDF -->
+            <div class="divider"></div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <div>
+                <div style="font-size:14px;font-weight:700">Datos del CEP oficial (Opcional)</div>
+                <div class="small-hint">Si bajaste el XML de Banxico, cárgalo aquí para leerlo claro y guardarlo.</div>
+              </div>
+              <label class="btn btn-sm btn-secondary" for="inputCepXml">
+                📎 Cargar CEP .XML
+              </label>
+              <input id="inputCepXml" class="hidden-input" type="file" accept=".xml,text/xml,application/xml" />
+            </div>
+
+            <div id="cepXmlViewer" class="cep-card hidden"></div>
+
+            <!-- Descargas opcionales (solo si el usuario quiere) -->
+            <div class="btn-row" style="margin-top:12px">
+              <button type="button" class="btn btn-sm btn-secondary" id="btnDownloadPdfSummary">
+                ⬇️ Descargar resumen PDF
+              </button>
+              <button type="button" class="btn btn-sm btn-secondary hidden" id="btnDownloadSavedXml">
+                ⬇️ Descargar XML
+              </button>
+              <button type="button" class="btn btn-sm btn-secondary" id="btnShareSummary">
+                📤 Compartir
+              </button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ==================== VISTA 2: MIS CUENTAS ==================== -->
+      <section id="view-accounts" class="view-panel" aria-label="Mis cuentas bancarias">
+        <div class="card">
+          <div class="card-title-row">
+            <h2 class="card-title">💳 Mis cuentas para recibir</h2>
+            <button type="button" class="btn btn-sm btn-primary" id="btnAddAccount">+ Nueva cuenta</button>
+          </div>
+          <p class="muted-text" style="margin-bottom:0">
+            Guarda 1 o más cuentas con tu CLABE, número de tarjeta, número de cuenta o celular Dimo.
+            También puedes compartir tus datos de pago con tus clientes en 1 toque.
+          </p>
+        </div>
+
+        <div id="accountsListContainer"></div>
+      </section>
+
+      <!-- ==================== VISTA 3: HISTORIAL ==================== -->
+      <section id="view-history" class="view-panel" aria-label="Historial de verificaciones">
+        <div class="card">
+          <div class="card-title-row">
+            <h2 class="card-title">🕒 Historial de transferencias</h2>
+            <span id="historyCountBadge" class="badge badge-default">0</span>
+          </div>
+          <div class="field" style="margin-bottom:10px">
+            <input type="text" id="historySearchInput" placeholder="Buscar por clave, monto, banco o nota..." />
+          </div>
+          <div class="filter-pills" id="historyFilterPills">
+            <button type="button" class="filter-pill active" data-filter="all">Todas</button>
+            <button type="button" class="filter-pill" data-filter="liquidado">✅ Liquidado</button>
+            <button type="button" class="filter-pill" data-filter="pendiente">⏳ Pendiente</button>
+            <button type="button" class="filter-pill" data-filter="no_encontrado">❌ No encontrado</button>
+          </div>
+        </div>
+
+        <div id="historyListContainer"></div>
+      </section>
+
+      <!-- ==================== VISTA 4: AJUSTES ==================== -->
+      <section id="view-settings" class="view-panel" aria-label="Ajustes e información">
+        <div class="card card-highlight">
+          <div class="card-title-row">
+            <h2 class="card-title">✨ Lector con Gemini IA (Gratis, Opcional)</h2>
+            <span id="geminiStatusBadge" class="badge badge-default">Desactivado</span>
+          </div>
+          <p class="muted-text" style="margin-bottom:10px">
+            Para leer con casi <strong>100% de precisión</strong> fotos chuecas, con reflejos o de otra pantalla (como BBVA en modo oscuro),
+            cualquier persona con una cuenta gratuita de <strong>Google (Gmail)</strong> puede usar su clave gratis de Google AI Studio (<strong>sin tarjeta de crédito</strong>).
+          </p>
+
+          <div class="alert alert-info" style="margin-bottom:12px">
+            <span>🔑</span>
+            <div>
+              <strong>¿Cómo sacar tu clave gratis en 30 segundos?</strong><br />
+              1. Abre <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" style="color:inherit;font-weight:700">aistudio.google.com/apikey ↗</a> con tu Gmail.<br />
+              2. Toca <strong>"Create API key"</strong> y copia la clave (empieza con <code class="mono">AIza...</code>).<br />
+              3. Pégala aquí abajo. Se guarda <strong>solo en tu teléfono</strong>.
+            </div>
+          </div>
+
+          <div class="form-grid">
+            <div class="field">
+              <label for="sGeminiKey">
+                Tu clave API de Google AI Studio
+                <button type="button" id="btnToggleGeminiKey" class="label-tag" style="cursor:pointer">Mostrar</button>
+              </label>
+              <input type="password" id="sGeminiKey" class="mono-input" placeholder="AIzaSy..." autocomplete="off" />
+            </div>
+
+            <label class="checkbox-row">
+              <input type="checkbox" id="sGeminiEnabled" />
+              <span>Usar Gemini IA al analizar comprobantes (con respaldo OCR local)</span>
+            </label>
+
+            <div class="btn-row">
+              <button type="button" class="btn btn-primary btn-sm" id="btnSaveGemini">💾 Guardar</button>
+              <button type="button" class="btn btn-outline-primary btn-sm" id="btnTestGemini">🧪 Probar clave</button>
+              <button type="button" class="btn btn-danger-soft btn-sm" id="btnClearGemini">🗑️ Quitar</button>
+            </div>
+
+            <div id="geminiTestFeedback" class="alert hidden" style="margin-bottom:0"></div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title" style="margin-bottom:8px">🔒 Privacidad y lectura local</h2>
+          <p class="muted-text" style="margin-bottom:8px">
+            Sin clave de Gemini, <strong>ValidaSPEI</strong> analiza tus fotos, capturas y archivos PDF directamente en tu teléfono
+            usando reconocimiento de texto local (<strong>Tesseract.js</strong> + <strong>PDF.js</strong>).
+            Si activas Gemini gratis, la imagen se envía únicamente a tu propia cuenta de Google AI Studio (nunca a terceros).
+          </p>
+          <div class="alert alert-ok" style="margin-bottom:0">
+            <span>✅</span>
+            <div><strong>Costo $0:</strong> Tanto el modo OCR local como la capa gratuita de Gemini AI Studio y el portal de Banxico son gratis.</div>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title" style="margin-bottom:8px">🏦 Modo de consulta Banxico</h2>
+          <div class="alert alert-info" style="margin-bottom:8px">
+            <span>ℹ️</span>
+            <div>
+              <strong>Activo: Portal Oficial de Banxico (Gratis)</strong><br />
+              La app prepara los 6 campos oficiales y valida que el comprobante coincida con tu cuenta para que consultes en
+              <a href="https://www.banxico.org.mx/cep/" target="_blank" rel="noopener noreferrer" style="color:inherit;font-weight:700">banxico.org.mx/cep</a>.
+            </div>
+          </div>
+          <p class="small-hint">
+            <strong>¿Y si en el futuro quieres automatizar al 100% sin captcha?</strong><br />
+            Se puede conectar a un proveedor comercial de API CEP (como <em>apiCEP</em> o <em>Prometeo</em>) creando una cuenta con ellos. Cuando gustes activarlo, esta app está estructurada para agregar esa opción sin perder tus cuentas ni tu historial.
+          </p>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title" style="margin-bottom:8px">📱 Instalar en tu celular (PWA)</h2>
+          <p class="muted-text" style="margin-bottom:8px">
+            Para abrir ValidaSPEI como app nativa desde tu pantalla de inicio:
+          </p>
+          <ul style="margin:0;padding-left:18px;font-size:13.5px;color:var(--text-secondary);display:grid;gap:6px">
+            <li><strong>Android (Chrome):</strong> Toca el menú <strong>⋮</strong> arriba a la derecha → <strong>"Agregar a pantalla principal"</strong> o <strong>"Instalar app"</strong>.</li>
+            <li><strong>iPhone (Safari):</strong> Toca el botón <strong>Compartir ⬆️</strong> → <strong>"Agregar a inicio"</strong>.</li>
+          </ul>
+        </div>
+
+        <div class="card">
+          <h2 class="card-title" style="margin-bottom:8px">💾 Respaldo de datos</h2>
+          <p class="muted-text">
+            Guarda una copia de tus cuentas e historial por si cambias de celular o borras los datos del navegador.
+          </p>
+          <div class="btn-row" style="margin-bottom:10px">
+            <button type="button" class="btn btn-secondary" id="btnExportBackup">⬇️ Exportar respaldo</button>
+            <label class="btn btn-secondary" for="inputImportBackup" style="cursor:pointer">⬆️ Restaurar respaldo</label>
+            <input id="inputImportBackup" class="hidden-input" type="file" accept=".json,application/json" />
+          </div>
+          <button type="button" class="btn btn-danger-soft btn-sm btn-block" id="btnClearAll">
+            🗑️ Borrar todos los datos locales
+          </button>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Modal: Agregar / Editar cuenta -->
+  <div id="accountModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="accountModalTitle">
+    <div class="modal-sheet">
+      <div class="modal-header">
+        <h3 class="modal-title" id="accountModalTitle">Agregar cuenta</h3>
+        <button type="button" class="icon-close-btn" id="btnCloseAccountModal" aria-label="Cerrar">✕</button>
+      </div>
+      <div id="accountModalFormMount"></div>
+    </div>
+  </div>
+
+  <!-- Modal: Zoom de comprobante -->
+  <div id="imageModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-label="Vista ampliada del comprobante">
+    <div class="modal-sheet" style="text-align:center">
+      <div class="modal-header">
+        <h3 class="modal-title">Comprobante adjunto</h3>
+        <button type="button" class="icon-close-btn" id="btnCloseImageModal" aria-label="Cerrar">✕</button>
+      </div>
+      <img id="modalZoomImg" alt="Comprobante ampliado" style="max-width:100%;max-height:70dvh;border-radius:12px;border:1px solid var(--border)" />
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <!-- Librerías locales (100% gratis y offline-ready) -->
+  <script src="./libs/pdfjs/pdf.min.js"></script>
+  <script src="./libs/tesseract/tesseract.min.js"></script>
+  <script src="./libs/jspdf.umd.min.js"></script>
+
+  <!-- Módulos de la aplicación -->
+  <script src="./js/banks.js?v=6"></script>
+  <script src="./js/storage.js?v=6"></script>
+  <script src="./js/parser.js?v=6"></script>
+  <script src="./js/ocr.js?v=6"></script>
+  <script src="./js/gemini.js?v=6"></script>
+  <script src="./js/cepXml.js?v=6"></script>
+  <script src="./js/app.js?v=6"></script>
+</body>
+</html>

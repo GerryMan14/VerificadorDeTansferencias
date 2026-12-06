@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.ValidaSPEI" parent="Theme.Material3.Light.NoActionBar">
+        <item name="colorPrimary">#0B6E4F</item>
+        <item name="colorPrimaryDark">#084C37</item>
+        <item name="colorAccent">#0F766E</item>
+        <item name="android:statusBarColor">#084C37</item>
+    </style>
+</resources>
