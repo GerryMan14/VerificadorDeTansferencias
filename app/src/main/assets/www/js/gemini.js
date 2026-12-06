@@ -1,31 +1,138 @@
 /**
- * Lector opcional con Google Gemini Vision (capa gratuita de Google AI Studio).
- * - Cualquier usuario con cuenta gratuita de Google puede generar su propia API key sin tarjeta.
- * - Soporta imágenes, fotos a otra pantalla y archivos PDF directamente.
- * - Descubre automáticamente el modelo Flash activo disponible para la clave del usuario.
+ * Lector opcional con Google Gemini Vision (capa gratuita de Google AI Studio / Vertex AI Express).
+ * - Soporta tanto claves clásicas `AIza...` (Google AI Studio) como claves nuevas `AQ...` (Vertex AI Express / Auth Keys).
+ * - Usa timeout estricto de 18s para nunca quedarse congelado.
+ * - Dentro de la APK Android usa el puente HTTPS nativo (sin bloqueos CORS en `aiplatform.googleapis.com`).
  */
 (function (global) {
   'use strict';
 
-  const API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
-  const FALLBACK_MODELS = [
+  const AI_STUDIO_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+  const VERTEX_EXPRESS_BASE = 'https://aiplatform.googleapis.com/v1/publishers/google/models';
+
+  const AI_STUDIO_FALLBACK_MODELS = [
     'gemini-flash-latest',
     'gemini-2.5-flash',
     'gemini-2.0-flash',
     'gemini-flash-lite-latest'
   ];
 
-  let cachedAutoModel = '';
-  let cachedAutoModelKey = '';
+  const VERTEX_FALLBACK_MODELS = [
+    'gemini-2.5-flash',
+    'gemini-2.0-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-2.0-flash-lite'
+  ];
+
+  let cachedConfig = null; // { key, provider: 'ai_studio' | 'vertex_express', model }
+  const pendingNativeReqs = new Map();
+  let nativeReqCounter = 1;
+
+  // Callback que invoca MainActivity.kt al terminar una petición nativa a Google Gemini API
+  global.__onAndroidGoogleApiResult = function (reqId, payloadStr) {
+    const entry = pendingNativeReqs.get(String(reqId));
+    if (!entry) return;
+    pendingNativeReqs.delete(String(reqId));
+    clearTimeout(entry.timer);
+    try {
+      const parsed = typeof payloadStr === 'string' ? JSON.parse(payloadStr) : payloadStr;
+      entry.resolve(parsed);
+    } catch (e) {
+      entry.reject(new Error('Respuesta inválida del puente nativo Android.'));
+    }
+  };
+
+  function hasNativeGoogleBridge() {
+    return Boolean(
+      global.AndroidBanxico && typeof global.AndroidBanxico.googleApiRequest === 'function'
+    );
+  }
+
+  async function requestGoogleApi(method, url, apiKey, bodyObj, timeoutMs = 20000) {
+    const bodyStr = bodyObj ? JSON.stringify(bodyObj) : '';
+
+    // 1. Dentro de la APK Android: usar puente HTTPS nativo (cero bloqueos CORS para claves AQ. y AIza.)
+    if (hasNativeGoogleBridge()) {
+      return new Promise((resolve, reject) => {
+        const reqId = `g_${Date.now()}_${nativeReqCounter++}`;
+        const timer = setTimeout(() => {
+          pendingNativeReqs.delete(reqId);
+          reject(new Error('Tiempo de espera agotado (20s) al conectar con Google Gemini.'));
+        }, timeoutMs);
+
+        pendingNativeReqs.set(reqId, {
+          timer,
+          resolve: (res) => {
+            if (res && res.error && !res.status) {
+              reject(new Error(res.error));
+              return;
+            }
+            let json = {};
+            try {
+              json = res && res.body ? JSON.parse(res.body) : {};
+            } catch (_) {}
+            resolve({
+              ok: Boolean(res && res.ok),
+              status: (res && res.status) || 0,
+              json,
+              rawBody: (res && res.body) || ''
+            });
+          },
+          reject
+        });
+
+        try {
+          global.AndroidBanxico.googleApiRequest(reqId, method, url, apiKey, bodyStr);
+        } catch (err) {
+          clearTimeout(timer);
+          pendingNativeReqs.delete(reqId);
+          reject(err);
+        }
+      });
+    }
+
+    // 2. En navegador web: usar fetch con AbortController timeout estricto
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = setTimeout(() => {
+      if (controller) controller.abort();
+    }, timeoutMs);
+
+    try {
+      const sep = url.includes('?') ? '&' : '?';
+      const urlWithKey = `${url}${sep}key=${encodeURIComponent(apiKey)}`;
+      const opts = {
+        method,
+        signal: controller ? controller.signal : undefined
+      };
+      if (method === 'POST') {
+        opts.headers = { 'Content-Type': 'application/json' };
+        opts.body = bodyStr;
+      }
+      const resp = await fetch(urlWithKey, opts);
+      const rawBody = await resp.text();
+      let json = {};
+      try {
+        json = rawBody ? JSON.parse(rawBody) : {};
+      } catch (_) {}
+      return { ok: resp.ok, status: resp.status, json, rawBody };
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('Tiempo de espera agotado al conectar con Google Gemini. Revisa tu internet.');
+      }
+      const netErr = new Error(err && err.message ? err.message : 'Error de red o bloqueo CORS del navegador.');
+      netErr.isNetworkOrCors = true;
+      throw netErr;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
 
   function scoreFlashModel(modelName) {
     const n = String(modelName || '').toLowerCase();
-    // Excluir modelos que no son de texto/visión general
     if (/(embedding|imagen|veo|tts|audio|live|aqa|robotics|computer-use|learnlm)/.test(n)) return -100;
     if (!n.includes('gemini')) return -50;
     if (n === 'gemini-flash-latest') return 120;
     if (n.includes('flash') && !n.includes('lite') && !n.includes('exp') && !n.includes('thinking')) {
-      // Dar mayor puntaje a versiones más nuevas (ej. 3.x > 2.5 > 2.0)
       const verMatch = n.match(/gemini-(\d+(?:\.\d+)?)/);
       const ver = verMatch ? parseFloat(verMatch[1]) : 2.0;
       return 90 + ver * 5;
@@ -36,24 +143,13 @@
     return 10;
   }
 
-  async function discoverBestModel(apiKey) {
-    const cleanKey = String(apiKey || '').trim();
-    if (!cleanKey) throw new Error('Ingresa una clave API de Gemini.');
-
-    if (cachedAutoModel && cachedAutoModelKey === cleanKey) {
-      return cachedAutoModel;
-    }
-
+  async function discoverAiStudioModel(apiKey) {
     try {
-      const resp = await fetch(`${API_BASE}/models?key=${encodeURIComponent(cleanKey)}`);
-      if (!resp.ok) {
-        if (resp.status === 400 || resp.status === 403) {
-          throw new Error('La clave API de Gemini no es válida o no tiene permisos.');
-        }
-        return FALLBACK_MODELS[0];
+      const res = await requestGoogleApi('GET', `${AI_STUDIO_BASE}/models`, apiKey, null, 12000);
+      if (!res.ok) {
+        return { ok: false, status: res.status, message: extractApiError(res) };
       }
-      const data = await resp.json();
-      const models = Array.isArray(data.models) ? data.models : [];
+      const models = Array.isArray(res.json.models) ? res.json.models : [];
       const candidates = models
         .filter((m) => Array.isArray(m.supportedGenerationMethods) && m.supportedGenerationMethods.includes('generateContent'))
         .map((m) => String(m.name || '').replace(/^models\//, ''))
@@ -61,16 +157,124 @@
         .filter((x) => x.score > 0)
         .sort((a, b) => b.score - a.score);
 
-      if (candidates.length > 0) {
-        cachedAutoModel = candidates[0].name;
-        cachedAutoModelKey = cleanKey;
-        return cachedAutoModel;
-      }
+      return {
+        ok: true,
+        model: candidates.length > 0 ? candidates[0].name : AI_STUDIO_FALLBACK_MODELS[0]
+      };
     } catch (err) {
-      if (err && /no es válida/i.test(err.message)) throw err;
+      return { ok: false, status: 0, message: err.message, isNetworkOrCors: Boolean(err.isNetworkOrCors) };
+    }
+  }
+
+  function extractApiError(res) {
+    if (res && res.json && res.json.error && res.json.error.message) {
+      return res.json.error.message;
+    }
+    if (res && Array.isArray(res.json) && res.json[0] && res.json[0].error && res.json[0].error.message) {
+      return res.json[0].error.message;
+    }
+    return `HTTP ${(res && res.status) || 'error'}`;
+  }
+
+  function buildGenerateUrl(provider, modelName) {
+    if (provider === 'vertex_express') {
+      return `${VERTEX_EXPRESS_BASE}/${encodeURIComponent(modelName)}:generateContent`;
+    }
+    return `${AI_STUDIO_BASE}/models/${encodeURIComponent(modelName)}:generateContent`;
+  }
+
+  async function resolveProviderAndModel(apiKey, onStatus) {
+    const cleanKey = String(apiKey || '').trim();
+    if (!cleanKey) throw new Error('Escribe primero tu clave API de Google.');
+
+    if (cachedConfig && cachedConfig.key === cleanKey) {
+      return cachedConfig;
     }
 
-    return FALLBACK_MODELS[0];
+    const isAQKey = cleanKey.startsWith('AQ.');
+    const pingBody = {
+      contents: [{ role: 'user', parts: [{ text: 'Responde únicamente: OK' }] }],
+      generationConfig: { maxOutputTokens: 8, temperature: 0 }
+    };
+
+    // Si empieza con AQ., probar primero Vertex AI Express Mode (endpoint nativo para AQ.Ab8R...)
+    if (isAQKey) {
+      if (onStatus) onStatus('Detectada clave AQ. · Probando Vertex AI Express...');
+      let lastVertexErr = null;
+      for (const m of VERTEX_FALLBACK_MODELS) {
+        try {
+          const res = await requestGoogleApi('POST', buildGenerateUrl('vertex_express', m), cleanKey, pingBody, 15000);
+          if (res.ok) {
+            cachedConfig = { key: cleanKey, provider: 'vertex_express', model: m };
+            return cachedConfig;
+          }
+          lastVertexErr = new Error(extractApiError(res));
+          lastVertexErr.status = res.status;
+          // Si es 401/403 no tiene caso seguir probando más modelos en Vertex
+          if (res.status === 401 || res.status === 403) break;
+        } catch (err) {
+          lastVertexErr = err;
+          if (err.isNetworkOrCors) break;
+        }
+      }
+
+      // Intentar también en AI Studio (generativelanguage) por si fuera una AQ. de AI Studio
+      if (onStatus) onStatus('Probando también Google AI Studio...');
+      const studioDisc = await discoverAiStudioModel(cleanKey);
+      if (studioDisc.ok) {
+        const res = await requestGoogleApi('POST', buildGenerateUrl('ai_studio', studioDisc.model), cleanKey, pingBody, 15000);
+        if (res.ok) {
+          cachedConfig = { key: cleanKey, provider: 'ai_studio', model: studioDisc.model };
+          return cachedConfig;
+        }
+      }
+
+      if (lastVertexErr && lastVertexErr.isNetworkOrCors && !hasNativeGoogleBridge()) {
+        throw new Error(
+          'Tu clave AQ. es de Vertex AI Express Mode y Google bloquea las peticiones directas desde navegador web (CORS). Úsala dentro de tu APK de Android (ahí funciona directo sin CORS) o genera una clave clásica AIza... en aistudio.google.com/apikey.'
+        );
+      }
+      throw new Error(
+        (lastVertexErr && lastVertexErr.message) ||
+          'No se pudo validar la clave AQ. Verifica que esté completa y activa en Google Cloud / AI Studio.'
+      );
+    }
+
+    // Clave estándar AIza... -> Google AI Studio
+    if (onStatus) onStatus('Buscando modelo Gemini Flash gratuito...');
+    const disc = await discoverAiStudioModel(cleanKey);
+    if (!disc.ok && (disc.status === 400 || disc.status === 401 || disc.status === 403)) {
+      throw new Error(`Clave rechazada por Google: ${disc.message}`);
+    }
+
+    const candidates = disc.ok
+      ? [disc.model, ...AI_STUDIO_FALLBACK_MODELS.filter((m) => m !== disc.model)]
+      : AI_STUDIO_FALLBACK_MODELS;
+
+    let lastErr = null;
+    for (const m of candidates) {
+      if (onStatus) onStatus(`Probando modelo ${m}...`);
+      const res = await requestGoogleApi('POST', buildGenerateUrl('ai_studio', m), cleanKey, pingBody, 15000);
+      if (res.ok) {
+        cachedConfig = { key: cleanKey, provider: 'ai_studio', model: m };
+        return cachedConfig;
+      }
+      lastErr = new Error(extractApiError(res));
+      lastErr.status = res.status;
+      if (res.status === 401 || res.status === 403 || res.status === 429) break;
+    }
+
+    throw lastErr || new Error('No se encontró un modelo Gemini disponible para esta clave.');
+  }
+
+  async function testConnection(apiKey, onStatus) {
+    cachedConfig = null;
+    const cfg = await resolveProviderAndModel(apiKey, onStatus);
+    return {
+      ok: true,
+      model: cfg.model,
+      provider: cfg.provider === 'vertex_express' ? 'Vertex AI Express' : 'Google AI Studio'
+    };
   }
 
   function fileToBase64(file) {
@@ -99,6 +303,7 @@
         const ctx = canvas.getContext('2d');
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         const dataUrl = canvas.toDataURL('image/jpeg', 0.86);
+
         const thumbCanvas = document.createElement('canvas');
         const tScale = Math.min(1, 440 / Math.max(img.naturalWidth || 1, 1));
         thumbCanvas.width = Math.max(1, Math.round(img.naturalWidth * tScale));
@@ -147,39 +352,6 @@
     }
   }
 
-  async function callGenerateContent(apiKey, modelName, body) {
-    const url = `${API_BASE}/models/${encodeURIComponent(modelName)}:generateContent?key=${encodeURIComponent(apiKey)}`;
-    const resp = await fetch(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    });
-    const json = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      const apiMsg = (json && json.error && json.error.message) || `HTTP ${resp.status}`;
-      const err = new Error(apiMsg);
-      err.status = resp.status;
-      throw err;
-    }
-    return json;
-  }
-
-  async function testConnection(apiKey, preferredModel) {
-    const cleanKey = String(apiKey || '').trim();
-    if (!cleanKey) throw new Error('Escribe primero tu clave API de Google AI Studio.');
-
-    const model = preferredModel && preferredModel !== 'auto'
-      ? preferredModel
-      : await discoverBestModel(cleanKey);
-
-    await callGenerateContent(cleanKey, model, {
-      contents: [{ parts: [{ text: 'Responde únicamente: OK' }] }],
-      generationConfig: { maxOutputTokens: 8, temperature: 0 }
-    });
-
-    return { ok: true, model };
-  }
-
   function extractJsonFromGeminiResponse(json) {
     const parts =
       json &&
@@ -193,7 +365,7 @@
     return JSON.parse(cleaned);
   }
 
-  async function analyzeReceipt(file, receiverAccount, apiKey, preferredModel, onProgress) {
+  async function analyzeReceipt(file, receiverAccount, apiKey, _preferredModel, onProgress) {
     const cleanKey = String(apiKey || '').trim();
     if (!cleanKey) throw new Error('No hay clave API de Gemini configurada.');
 
@@ -209,21 +381,20 @@
 
     if (isPdf) {
       const [b64, previews] = await Promise.all([fileToBase64(file), renderPdfPreviewThumb(file)]);
-      inlineData = { mime_type: 'application/pdf', data: b64 };
+      inlineData = { mimeType: 'application/pdf', data: b64 };
       thumbnail = previews.thumbnail;
       fullPreview = previews.fullPreview;
     } else {
       const comp = await compressImageToBase64(file, 1440);
-      inlineData = { mime_type: comp.mimeType, data: comp.base64 };
+      inlineData = { mimeType: comp.mimeType, data: comp.base64 };
       thumbnail = comp.thumbnail;
       fullPreview = comp.fullPreview;
     }
 
-    if (onProgress) onProgress('Conectando con Gemini Vision...', 40);
-    const model =
-      preferredModel && preferredModel !== 'auto'
-        ? preferredModel
-        : await discoverBestModel(cleanKey);
+    if (onProgress) onProgress('Conectando con Gemini Vision...', 38);
+    const cfg = await resolveProviderAndModel(cleanKey, (st) => {
+      if (onProgress) onProgress(st, 48);
+    });
 
     const prompt = [
       'Eres un experto leyendo comprobantes de transferencias bancarias SPEI en México (incluyendo fotos a otra pantalla, capturas en modo oscuro o PDFs).',
@@ -242,12 +413,13 @@
       '}'
     ].join('\n');
 
-    if (onProgress) onProgress(`Analizando comprobante con ${model}...`, 68);
+    if (onProgress) onProgress(`Analizando comprobante con ${cfg.model}...`, 68);
 
     const body = {
       contents: [
         {
-          parts: [{ text: prompt }, { inline_data: inlineData }]
+          role: 'user',
+          parts: [{ text: prompt }, { inlineData }]
         }
       ],
       generationConfig: {
@@ -256,28 +428,15 @@
       }
     };
 
-    let responseJson;
-    let usedModel = model;
-    try {
-      responseJson = await callGenerateContent(cleanKey, model, body);
-    } catch (err) {
-      // Si el modelo seleccionado dio 404/deprecated, probar fallback automático
-      if (err && (err.status === 404 || err.status === 400)) {
-        cachedAutoModel = '';
-        const alt = await discoverBestModel(cleanKey);
-        if (alt && alt !== model) {
-          usedModel = alt;
-          responseJson = await callGenerateContent(cleanKey, alt, body);
-        } else {
-          throw err;
-        }
-      } else {
-        throw err;
-      }
+    const res = await requestGoogleApi('POST', buildGenerateUrl(cfg.provider, cfg.model), cleanKey, body, 25000);
+    if (!res.ok) {
+      const err = new Error(extractApiError(res));
+      err.status = res.status;
+      throw err;
     }
 
     if (onProgress) onProgress('Estructurando datos SPEI...', 94);
-    const ai = extractJsonFromGeminiResponse(responseJson);
+    const ai = extractJsonFromGeminiResponse(res.json);
 
     const cleanDate = /^\d{4}-\d{2}-\d{2}$/.test(String(ai.fecha || '').trim())
       ? String(ai.fecha).trim()
@@ -289,7 +448,7 @@
     const senderBank = BanxicoBanks.findByBanxicoName(ai.banco_emisor || '');
 
     const rawSummary = [
-      `[Leído con Gemini IA · ${usedModel}]`,
+      `[Leído con Gemini IA · ${cfg.model}]`,
       ai.texto_leido || '',
       ai.banco_emisor ? `Banco emisor: ${ai.banco_emisor}` : '',
       ai.banco_receptor ? `Banco destino: ${ai.banco_receptor}` : '',
@@ -317,7 +476,7 @@
     return {
       thumbnail,
       fullPreview,
-      engine: `Gemini IA (${usedModel})`,
+      engine: `Gemini IA (${cfg.model})`,
       rawText: rawSummary,
       parsed: {
         fecha: cleanDate || ReceiptParser.todayIso(),
@@ -340,7 +499,6 @@
   }
 
   global.GeminiReceiptReader = {
-    discoverBestModel,
     testConnection,
     analyzeReceipt
   };

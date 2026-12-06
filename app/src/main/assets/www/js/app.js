@@ -1590,22 +1590,28 @@
       $('btnTestGemini').addEventListener('click', async () => {
         const key = ($('sGeminiKey').value || '').trim();
         const fb = $('geminiTestFeedback');
+        const btn = $('btnTestGemini');
         if (!key) {
-          showToast('Pega primero tu clave API (empieza con AIza...).');
+          showToast('Pega primero tu clave API (AIza... o AQ...).');
           return;
         }
+        btn.disabled = true;
         fb.className = 'alert alert-info';
         fb.innerHTML = '<span>⏳</span><div>Probando conexión con Google Gemini...</div>';
         try {
-          const res = await window.GeminiReceiptReader.testConnection(key, 'auto');
+          const res = await window.GeminiReceiptReader.testConnection(key, (statusMsg) => {
+            fb.innerHTML = `<span>⏳</span><div>${escapeHtml(statusMsg)}</div>`;
+          });
           ValidaStorage.saveSettings({ geminiApiKey: key, geminiEnabled: true, geminiModel: 'auto' });
           renderGeminiSettingsUI();
           fb.className = 'alert alert-ok';
-          fb.innerHTML = `<span>✅</span><div><strong>¡Conectado con éxito!</strong> Modelo gratuito detectado: <code class="mono">${escapeHtml(res.model)}</code></div>`;
+          fb.innerHTML = `<span>✅</span><div><strong>¡Conectado con éxito!</strong> (${escapeHtml(res.provider)} · <code class="mono">${escapeHtml(res.model)}</code>)</div>`;
           showToast('Conexión con Gemini exitosa ✨');
         } catch (err) {
           fb.className = 'alert alert-err';
           fb.innerHTML = `<span>❌</span><div><strong>No se pudo conectar:</strong> ${escapeHtml(err.message || 'Verifica tu clave API')}</div>`;
+        } finally {
+          btn.disabled = false;
         }
       });
     }

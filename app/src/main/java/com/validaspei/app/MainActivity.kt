@@ -26,10 +26,14 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.webkit.WebViewAssetLoader
+import org.json.JSONObject
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.concurrent.thread
 
 class MainActivity : AppCompatActivity() {
 
@@ -342,6 +346,80 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                 }
             }
+        }
+
+        /**
+         * Ejecuta peticiones HTTPS oficiales a Google Gemini API / Vertex AI Express
+         * desde código nativo (sin bloqueos CORS para claves AQ. y AIza.).
+         */
+        @JavascriptInterface
+        fun googleApiRequest(
+            reqId: String,
+            method: String,
+            url: String,
+            apiKey: String,
+            bodyJson: String
+        ) {
+            thread(start = true) {
+                val result = JSONObject()
+                try {
+                    val parsed = URL(url)
+                    val host = parsed.host.lowercase(Locale.US)
+                    if (parsed.protocol != "https" ||
+                        (host != "generativelanguage.googleapis.com" && host != "aiplatform.googleapis.com")
+                    ) {
+                        result.put("ok", false)
+                        result.put("status", 0)
+                        result.put("error", "Destino no permitido.")
+                        deliverGoogleApiResult(reqId, result)
+                        return@thread
+                    }
+
+                    val conn = (parsed.openConnection() as HttpURLConnection).apply {
+                        requestMethod = if (method.equals("GET", true)) "GET" else "POST"
+                        connectTimeout = 15000
+                        readTimeout = 25000
+                        setRequestProperty("x-goog-api-key", apiKey.trim())
+                        setRequestProperty("Accept", "application/json")
+                        if (requestMethod == "POST") {
+                            setRequestProperty("Content-Type", "application/json; charset=UTF-8")
+                            doOutput = true
+                        }
+                    }
+
+                    if (conn.requestMethod == "POST" && bodyJson.isNotEmpty()) {
+                        conn.outputStream.use { os ->
+                            os.write(bodyJson.toByteArray(Charsets.UTF_8))
+                            os.flush()
+                        }
+                    }
+
+                    val code = conn.responseCode
+                    val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                    val responseText = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                    conn.disconnect()
+
+                    result.put("ok", code in 200..299)
+                    result.put("status", code)
+                    result.put("body", responseText)
+                } catch (e: Exception) {
+                    result.put("ok", false)
+                    result.put("status", 0)
+                    result.put("error", e.message ?: "Error de conexión con Google Gemini.")
+                }
+                deliverGoogleApiResult(reqId, result)
+            }
+        }
+    }
+
+    private fun deliverGoogleApiResult(reqId: String, payload: JSONObject) {
+        val safeId = reqId.replace(Regex("[^A-Za-z0-9_-]"), "")
+        val quoted = JSONObject.quote(payload.toString())
+        runOnUiThread {
+            webView.evaluateJavascript(
+                "window.__onAndroidGoogleApiResult && window.__onAndroidGoogleApiResult('$safeId', $quoted);",
+                null
+            )
         }
     }
 }
